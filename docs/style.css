@@ -178,6 +178,9 @@ footer nav a:hover{transform:translateY(-2px)}
 .doc li::marker{color:var(--accent)}
 .doc strong{color:var(--text)}
 .doc a{overflow-wrap:anywhere}
+.doc table{width:100%;margin:0 0 16px;border-collapse:collapse}
+.doc th,.doc td{padding:8px 16px 8px 0;border-bottom:1px solid var(--border);text-align:start;vertical-align:top;color:var(--soft)}
+.doc th{color:var(--text);font-weight:600}
 .center{text-align:center}
 .center .meta{border:0;padding:0}
 @media(max-width:640px){.doc{padding:48px 16px 32px}}
