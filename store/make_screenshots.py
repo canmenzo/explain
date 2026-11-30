@@ -82,10 +82,13 @@ iframe{display:block;width:100%;height:644px;border:0}
 STUB = """(() => {
   window.ports = [];
   window.chrome = {
-    storage: {local: {get: async () => ({})}},
+    // The popup opens on a saved key, with a model list to choose from.
+    storage: {local: {set: async () => {}, get: async () => ({geminiKey: 'key', modelLists: {gemini: [
+      {id: 'gemini-4-neon', name: 'Gemini 4 Neon'}, {id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash'}]}})}},
+    permissions: {contains: async () => true},
     runtime: {
       onMessage: {addListener(fn) { window.menu = selection => fn({type: 'explain', selection}); }},
-      getManifest: () => ({version: '1.2.0'}),
+      getManifest: () => ({version: '1.3.0'}),
       sendMessage: () => new Promise(() => {}),
       connect() {
         const port = {listeners: [], postMessage() {}, disconnect() {},
@@ -194,8 +197,7 @@ async def main():
           document.querySelector('.window').append(frame);
         }""", ORIGIN)
         popup = page.frames[-1]
-        await popup.wait_for_selector("#key-form:not([hidden])")
-        await popup.focus("#api-key")
+        await popup.wait_for_selector("#ready:not([hidden])")
         height = await popup.evaluate("Math.ceil(document.querySelector('main').getBoundingClientRect().bottom)")
         await page.evaluate("h => document.querySelector('.popup').style.height = h + 'px'", height)
         await shot(page, name)
