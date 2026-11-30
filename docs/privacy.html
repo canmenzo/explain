@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Privacy policy: Explain</title>
-<meta name="description" content="Privacy policy for the Explain browser extension. No servers, no analytics. Only your selection, its paragraph and the page title go directly to Google Gemini, with your own key.">
+<meta name="description" content="Privacy policy for the Explain browser extension. No servers, no analytics. Only your selection, its paragraph and the page title go directly to the AI provider you pick, with your own key.">
 <link rel="canonical" href="https://explain.menzo.dev/privacy.html">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="apple-touch-icon" href="icon-128.png">
@@ -14,7 +14,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Explain">
 <meta property="og:title" content="Privacy policy: Explain">
-<meta property="og:description" content="No servers, no analytics. Your selection goes directly to Google Gemini with your own key, and nowhere else.">
+<meta property="og:description" content="No servers, no analytics. Your selection goes directly to the AI provider you pick with your own key, and nowhere else.">
 <meta property="og:url" content="https://explain.menzo.dev/privacy.html">
 <meta property="og:image" content="https://explain.menzo.dev/og.png">
 <meta property="og:image:width" content="1200">
@@ -37,37 +37,59 @@
 <main id="main" class="doc">
 <p class="eyebrow">Privacy</p>
 <h1>Privacy policy</h1>
-<p class="meta">Effective November 1, 2026. This policy covers the Explain browser extension.</p>
+<p class="meta">Effective November 29, 2026. This policy covers the Explain browser extension.</p>
 
 <p>Explain has no servers of its own. It does not collect analytics, telemetry or usage data, and it does not sell or share your data with anyone.</p>
 
 <h2>What Explain sends, and where</h2>
-<p>Explain sends data only when you select text, right-click and choose <strong>Explain</strong>. Each request goes directly from your browser to Google's Gemini API at <code>generativelanguage.googleapis.com</code>, and nowhere else. A request contains:</p>
+<p>Explain sends data only when you select text, right-click and choose <strong>Explain</strong>. Each request goes directly from your browser to the one AI provider you picked in Explain's settings, and nowhere else:</p>
+<table>
+<thead><tr><th>Provider</th><th>Address</th></tr></thead>
+<tbody>
+<tr><td>Google Gemini</td><td><code>generativelanguage.googleapis.com</code></td></tr>
+<tr><td>Claude (Anthropic)</td><td><code>api.anthropic.com</code></td></tr>
+<tr><td>OpenAI</td><td><code>api.openai.com</code></td></tr>
+<tr><td>Grok (xAI)</td><td><code>api.x.ai</code></td></tr>
+<tr><td>OpenRouter</td><td><code>openrouter.ai</code></td></tr>
+</tbody>
+</table>
+<p>A request contains:</p>
 <ul>
 <li>the text you selected (up to 12,000 characters);</li>
 <li>the nearby text from the paragraph, list item, heading or table cell that contains the selection (up to 5,000 characters);</li>
 <li>the page title (up to 300 characters);</li>
-<li>the name of the Gemini model Explain uses (Gemini 3.8 Flash, or Gemini 3.6 Flash for single words and short phrases);</li>
-<li>your Gemini API key, which authenticates the request.</li>
+<li>the model and effort level you chose, if any;</li>
+<li>your API key for that provider, which authenticates the request.</li>
 </ul>
-<p>Explain does not send the page address, the page's HTML, or anything from pages where you have not chosen Explain.</p>
+<p>Explain does not send the page address, the page's HTML, or anything from pages where you have not chosen <strong>Explain</strong>. A provider you have not picked receives nothing.</p>
+
+<h2>Model lists</h2>
+<p>When you save a key, or press <strong>Update list</strong>, Explain asks that provider which models your key can use. That request carries your API key and nothing else.</p>
 
 <h2>Update checks</h2>
 <p>Chrome Web Store and Firefox Add-ons installations update through the browser automatically. Explain does not contact GitHub or run its own update checks.</p>
 
 <h2>What Explain stores</h2>
-<p>Your API key is kept in the browser's extension local storage (<code>chrome.storage.local</code>) on this device. It is not synced and is deleted when you remove Explain. Selections and explanations are shown on the page and discarded.</p>
+<p>Explain keeps these in the browser's extension local storage (<code>chrome.storage.local</code>) on this device: the API keys you saved, the provider, model and effort level you chose, and each provider's model list. None of it is synced, and all of it is deleted when you remove Explain. Selections and explanations are shown on the page and discarded.</p>
 
 <h2>Permissions</h2>
 <ul>
-<li><code>contextMenus</code>: add Explain to the right-click menu when text is selected.</li>
-<li><code>activeTab</code> and <code>scripting</code>: show the explanation card on the current tab, only after you choose Explain from that menu.</li>
-<li><code>storage</code>: keep your API key on this device.</li>
+<li><code>contextMenus</code>: add <strong>Explain</strong> to the right-click menu when text is selected.</li>
+<li><code>activeTab</code> and <code>scripting</code>: show the Explain card on the current tab only after you choose <strong>Explain</strong> from that menu.</li>
+<li><code>storage</code>: keep your keys and settings on this device.</li>
 <li>Access to <code>generativelanguage.googleapis.com</code>: send Explain requests to Google Gemini.</li>
+<li>Optional access to <code>api.anthropic.com</code>, <code>api.openai.com</code>, <code>api.x.ai</code> and <code>openrouter.ai</code>: your browser asks for each one only when you save a key for that provider.</li>
 </ul>
 
-<h2>Google's terms</h2>
-<p>Google processes each request under its own terms, using your API key and account. On Google's free tier, submitted content may be used to improve Google's products; Google states that paid tier content is not used for this purpose. See the <a href="https://ai.google.dev/gemini-api/terms">Gemini API Additional Terms of Service</a> and <a href="https://policies.google.com/privacy">Google's Privacy Policy</a>.</p>
+<h2>The providers' terms</h2>
+<p>Each provider processes your requests under its own terms, using your API key and account. Review them before you use Explain with sensitive material.</p>
+<ul>
+<li>Google Gemini: on the free tier, submitted content may be used to improve Google's products; Google states that paid tier content is not used for this purpose. See the <a href="https://ai.google.dev/gemini-api/terms">Gemini API Additional Terms of Service</a> and <a href="https://policies.google.com/privacy">Google's Privacy Policy</a>.</li>
+<li>Claude: see <a href="https://www.anthropic.com/legal/privacy">Anthropic's Privacy Policy</a>.</li>
+<li>OpenAI: see <a href="https://openai.com/policies/">OpenAI's policies</a>. Explain asks OpenAI not to keep the response for later retrieval.</li>
+<li>Grok: see <a href="https://x.ai/legal">xAI's legal pages</a>. Explain asks xAI not to keep the response for later retrieval.</li>
+<li>OpenRouter: passes your request on to the company that runs the model you chose. See <a href="https://openrouter.ai/privacy">OpenRouter's Privacy Policy</a>.</li>
+</ul>
 
 <h2>Contact</h2>
 <p>Questions or concerns: open an issue at <a href="https://github.com/canmenzo/explain/issues">github.com/canmenzo/explain/issues</a>.</p>
