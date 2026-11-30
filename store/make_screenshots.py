@@ -18,14 +18,14 @@ ORIGIN = "https://explain.test"
 ANSWER = ("Syzygy is the straight-line alignment of three celestial bodies. Here it means the Sun, "
           "the Moon, and Earth lining up at new and full moon, so their pulls combine and produce "
           "the larger spring tides described in the next sentence.")
-ERROR = "Google rate or usage limit reached. Try again later."
+ERROR = "Google Gemini rate or usage limit reached. Try again later."
 
 SHOTS = {
     "1-context-menu.png": "Select text, right-click, choose Explain",
     "2-streaming.png": "The answer streams in beside your text",
     "3-explanation.png": "Understand it without leaving the page",
     "4-error-retry.png": "Clear errors, one click to retry",
-    "5-popup.png": "Bring your own free Gemini key",
+    "5-popup.png": "Pick your provider, model and effort",
 }
 
 ARTICLE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Why the Sea Rises Twice a Day</title>

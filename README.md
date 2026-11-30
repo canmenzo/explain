@@ -13,7 +13,7 @@
 ## Install
 
 1. Install Explain from the [Chrome Web Store](https://chromewebstore.google.com/detail/explain/nfejbpifebfimljolnlalnmadhkgehod) or [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/explain/) (Firefox 140+).
-2. Click the Explain icon, follow **Get a free key** to Google AI Studio, paste the key and save.
+2. Click the Explain icon, pick a provider, follow its key link, paste the key and save. A Google Gemini key is free.
 3. Select text, right-click and choose **Explain**.
 
 ### Manual install
@@ -23,6 +23,13 @@
 3. Add your key as in step 2 above.
 
 Firefox 140+: load `manifest.json` from `explain-firefox.zip` in `about:debugging#/runtime/this-firefox`. Firefox removes it on restart.
+
+## Providers, models and effort
+
+Explain works with Google Gemini, Claude, OpenAI, Grok and OpenRouter. Pick one in the popup; each keeps its own key, so switching back never asks for it again.
+
+- **Model**: the list comes live from the provider, using your key. **Automatic** picks a fast model.
+- **Effort**: how hard the model thinks before it answers. **Automatic** keeps answers quick; the levels on offer depend on the model.
 
 ## Update
 
@@ -34,7 +41,7 @@ To publish an update, increase the version in `package.json`, both manifests, `C
 
 ## Privacy
 
-Only the selection, the paragraph around it and the page title go to Google's Gemini API, straight from your browser. No servers, no account, no analytics. Your key is saved in this browser only, never synced. On Google's free tier, Google may use requests to improve its products.
+Only the selection, the paragraph around it and the page title go to the provider you picked, straight from your browser. No servers, no account, no analytics. Your keys are saved in this browser only, never synced. Each provider handles requests under its own terms; on Google's free tier, Google may use them to improve its products.
 
 ## Develop
 
@@ -45,7 +52,7 @@ npm run build   # Rust core to WebAssembly, then dist/chrome.zip and dist/firefo
 npm test        # Rust unit tests and extension tests
 ```
 
-The Rust core validates selections, builds Gemini requests and parses the streamed replies. JavaScript handles the browser side: the menu, the card and the network.
+The Rust core validates selections, builds each provider's request and parses the streamed replies. JavaScript handles the browser side: the menu, the card and the network. `extension/providers.js` lists the providers; adding one that speaks an existing wire format is a new entry there and in `src/core.rs`.
 
 ## License
 

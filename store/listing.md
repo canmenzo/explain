@@ -13,31 +13,32 @@ Explain
 ### Short description (132 character limit)
 
 ```
-Select a word or passage, right-click, and choose Explain for a short, plain explanation from Google Gemini.
+Select a word or passage, right-click, and choose Explain for a short, plain explanation from the AI model you choose.
 ```
 
-(108 characters.) The dashboard takes the summary from the manifest `description` field, which already holds this text.
+(118 characters.) The dashboard takes the summary from the manifest `description` field, which already holds this text.
 
 ### Detailed description
 
 ```
 Explain helps you understand what you are reading without leaving the page.
 
-Select a word or passage, right-click it, and choose Explain. A small card opens beside your selection and the answer streams in as Google Gemini writes it: a short, plain explanation of what the text means in its context. If the selection names a person, place, organization, or work, the explanation says who or what it is when the text makes that clear.
+Select a word or passage, right-click it, and choose Explain. A small card opens beside your selection and the answer streams in as the model writes it: a short, plain explanation of what the text means in its context. If the selection names a person, place, organization, or work, the explanation says who or what it is when the text makes that clear.
 
 How it works
-- Click the Explain icon in the toolbar once and paste your own Google Gemini API key from Google AI Studio. The key is the only thing Explain stores. It is saved in this browser only, is never synced, and is deleted when Explain is removed.
+- Click the Explain icon in the toolbar once, pick a provider, and paste your own API key for it. Explain works with Google Gemini, Claude, OpenAI, Grok and OpenRouter. Keys and settings are saved in this browser only, are never synced, and are deleted when Explain is removed.
+- Choose the model and how much effort it puts in, or leave both on Automatic for quick answers.
 - Select text on any page, right-click, and choose Explain. Explain runs only when you choose it from the menu, and only on that tab.
 - The card shows what you selected, a quiet loading state, and then the answer as it arrives. If a request fails, the card says why and offers Try again.
 - Close the card with its close button, the Escape key, or a click outside it. Long answers scroll inside the card. The interface follows your system's reduced motion setting.
 
 What is sent, and where
-When you choose Explain, the extension sends the selected text, the paragraph around it, and the page title directly from your browser to Google's Gemini API, together with your API key. Nothing is sent to the developer, and there are no analytics, accounts, or servers of our own. The page's HTML and address are not sent. Answers are shown as plain text.
+When you choose Explain, the extension sends the selected text, the paragraph around it, and the page title directly from your browser to the provider you picked, together with your API key for it. Nothing is sent to the developer, and there are no analytics, accounts, or servers of our own. The page's HTML and address are not sent. Answers are shown as plain text.
 
-Your use of the Gemini API is governed by Google's terms. On Google's free tier, submitted content may be used to improve Google's products, and free access has rate limits. Review Gemini API pricing and data terms before you use it with sensitive material.
+Each provider handles your requests under its own terms. On Google's free tier, submitted content may be used to improve Google's products, and free access has rate limits. Review your provider's pricing and data terms before you use it with sensitive material.
 
 Requirements
-- A Google Gemini API key (free or paid) from Google AI Studio.
+- An API key from the provider you pick. A Google Gemini key from Google AI Studio is free.
 
 Open source: https://github.com/canmenzo/explain
 ```
@@ -58,7 +59,7 @@ English (United States). The interface is English only; the extension has no `_l
 | Screenshot 2, card with the answer streaming in | `store/screenshots/2-streaming.png` (1280x800) |
 | Screenshot 3, card with the finished answer | `store/screenshots/3-explanation.png` (1280x800) |
 | Screenshot 4, error with Try again | `store/screenshots/4-error-retry.png` (1280x800) |
-| Screenshot 5, toolbar popup asking for the API key | `store/screenshots/5-popup.png` (1280x800) |
+| Screenshot 5, toolbar popup with provider, model and effort | `store/screenshots/5-popup.png` (1280x800) |
 | Small promo tile | `store/promo-440x280.png` (440x280) |
 
 The store icon (128x128) comes from `extension/icons/`, which is maintained separately.
@@ -70,7 +71,7 @@ Regenerate the images with `python store/make_screenshots.py` (Playwright with C
 ### Single purpose
 
 ```
-Explain has one purpose: when the user selects text on a web page and chooses Explain from the right-click menu, show a short explanation of that text, generated by Google Gemini with the user's own API key.
+Explain has one purpose: when the user selects text on a web page and chooses Explain from the right-click menu, show a short explanation of that text, generated by the AI provider the user picked, with the user's own API key.
 ```
 
 ### Permission justifications
@@ -96,13 +97,13 @@ Used to inject the extension's own bundled content script (content.js) into the 
 **storage**
 
 ```
-Used with chrome.storage.local only, to keep the user's Gemini API key on this device so they do not have to re-enter it. The key is the only value stored. It is not synced and is deleted when the extension is removed. Nothing is written to sync storage.
+Used with chrome.storage.local only, to keep the user's API keys and their settings (chosen provider, model, effort level, and each provider's model list) on this device. Nothing else is stored. It is not synced and is deleted when the extension is removed. Nothing is written to sync storage.
 ```
 
-**Host permission: https://generativelanguage.googleapis.com/\***
+**Host permissions**
 
 ```
-Required to call the Google Gemini API (generativelanguage.googleapis.com, models/{model}:streamGenerateContent) from the extension's service worker when the user chooses Explain. This is the only network destination the extension contacts. The request carries the selected text, the nearby paragraph, the page title, and the user's API key, and returns the explanation shown to the user.
+generativelanguage.googleapis.com is the Google Gemini API, the default provider. api.anthropic.com (Claude), api.openai.com (OpenAI), api.x.ai (Grok) and openrouter.ai (OpenRouter) are optional host permissions: none is granted at install, and each is requested only when the user picks that provider and saves an API key for it. The extension's service worker calls the one provider the user picked, when the user chooses Explain, and asks that provider for its model list when a key is saved. A request carries the selected text, the nearby paragraph, the page title, and the user's API key for that provider, and returns the explanation shown to the user. These are the only network destinations the extension contacts.
 ```
 
 ### Remote code
@@ -110,7 +111,7 @@ Required to call the Google Gemini API (generativelanguage.googleapis.com, model
 Answer: **No, I am not using remote code.**
 
 ```
-All JavaScript, HTML, CSS, and the WebAssembly module (core.wasm, compiled from the Rust source in the repository) are bundled in the package and loaded from the extension itself via chrome.runtime.getURL. The 'wasm-unsafe-eval' CSP keyword is present only so the bundled core.wasm can be instantiated. The extension does not load scripts or wasm from any server and does not use eval. The only network request is a JSON call to the Gemini API, whose plain text response is displayed, never executed. Extension updates are handled by the browser through the Chrome Web Store or Firefox Add-ons; the extension does not check GitHub for updates.
+All JavaScript, HTML, CSS, and the WebAssembly module (core.wasm, compiled from the Rust source in the repository) are bundled in the package and loaded from the extension itself via chrome.runtime.getURL. The 'wasm-unsafe-eval' CSP keyword is present only so the bundled core.wasm can be instantiated. The extension does not load scripts or wasm from any server and does not use eval. The only network requests are JSON calls to the AI provider the user picked, whose plain text response is displayed, never executed. Extension updates are handled by the browser through the Chrome Web Store or Firefox Add-ons; the extension does not check GitHub for updates.
 ```
 
 ### Data usage
@@ -122,12 +123,12 @@ What user data the extension collects or transmits (check these boxes):
 | Personally identifiable information | No | |
 | Health information | No | |
 | Financial and payment information | No | |
-| Authentication information | **Yes** | The user's Google Gemini API key. Stored in chrome.storage.local on the device and sent only to generativelanguage.googleapis.com in the `x-goog-api-key` header to authenticate the request the user asked for. |
+| Authentication information | **Yes** | The user's API keys for the providers they set up. Stored in chrome.storage.local on the device. Each key is sent only to its own provider, in a request header, to authenticate the request the user asked for. |
 | Personal communications | No | |
 | Location | No | |
 | Web history | No | The page URL is not read or sent. |
 | User activity | No | No clicks, keystrokes, or usage are logged or sent. |
-| Website content | **Yes** | When the user chooses Explain: the selected text (up to 12,000 characters), the surrounding paragraph (up to 5,000 characters), and the page title (up to 300 characters), sent to Google Gemini to generate the explanation. |
+| Website content | **Yes** | When the user chooses Explain: the selected text (up to 12,000 characters), the surrounding paragraph (up to 5,000 characters), and the page title (up to 300 characters), sent to the provider the user picked to generate the explanation. |
 
 Certifications (check all three):
 
@@ -135,7 +136,7 @@ Certifications (check all three):
 - [x] I do not use or transfer user data for purposes that are unrelated to my item's single purpose.
 - [x] I do not use or transfer user data to determine creditworthiness or for lending purposes.
 
-Note for the reviewer, if asked: the only transfer is to Google's Gemini API, initiated by the user for each explanation, which is the item's single purpose. The developer operates no server and receives no data.
+Note for the reviewer, if asked: the only transfer is to the AI provider the user picked, initiated by the user for each explanation, which is the item's single purpose. The developer operates no server and receives no data.
 
 ### Privacy policy URL
 
