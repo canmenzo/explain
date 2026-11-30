@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Explain</title>
     <link rel="stylesheet" href="popup.css">
+    <script src="providers.js" defer></script>
     <script src="popup.js" defer></script>
   </head>
   <body>
@@ -16,6 +17,10 @@
           <p>A little clarity as you read.</p>
         </div>
       </header>
+      <div class="field provider">
+        <label for="provider">Provider</label>
+        <select id="provider"></select>
+      </div>
       <section id="ready" class="panel ready" aria-labelledby="ready-title" hidden>
         <div class="ready-head">
           <span class="check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4.5 8.25 2.25 2.25 4.75-5"/></svg></span>
@@ -24,12 +29,24 @@
             <p>Your key is saved.</p>
           </div>
         </div>
+        <button id="grant" class="replace" type="button" hidden></button>
+        <div class="field">
+          <div class="label-row">
+            <label for="model">Model</label>
+            <button id="refresh" class="help" type="button">Update list</button>
+          </div>
+          <select id="model"></select>
+        </div>
+        <div class="field">
+          <label for="effort">Effort</label>
+          <select id="effort"></select>
+        </div>
         <button id="replace" class="replace" type="button" aria-controls="key-form" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>Replace key</button>
       </section>
       <form id="key-form" class="panel" novalidate hidden>
         <div class="label-row">
-          <label for="api-key">Gemini API key</label>
-          <a class="help" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a free key<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5h6v6M11.25 4.75 4.5 11.5"/></svg></a>
+          <label id="key-label" for="api-key"></label>
+          <a id="key-link" class="help" target="_blank" rel="noreferrer"><span></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5h6v6M11.25 4.75 4.5 11.5"/></svg></a>
         </div>
         <div class="key-input">
           <input id="api-key" name="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key" required aria-describedby="key-error">

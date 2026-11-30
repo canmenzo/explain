@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 
-const source = await readFile(new URL("../extension/background.js", import.meta.url), "utf8");
+const source = (await Promise.all(["providers.js", "background.js"].map((name) => readFile(new URL(`../extension/${name}`, import.meta.url), "utf8")))).join("\n");
 const wasm = await readFile(new URL("../dist/chrome/core.wasm", import.meta.url));
 
 function sse(...chunks) {
@@ -12,20 +12,20 @@ function sse(...chunks) {
 
 const textChunk = (text, extra = {}) => ({ candidates: [{ content: { parts: [{ text }] }, ...extra }] });
 
-function runtime({ key = "test-key", body = sse(textChunk("A clear "), textChunk("explanation.", { finishReason: "STOP" })), status = 200, failFrames = [] } = {}) {
+function runtime({ key = "test-key", settings = {}, body = sse(textChunk("A clear "), textChunk("explanation.", { finishReason: "STOP" })), status = 200, failFrames = [] } = {}) {
   const listeners = {};
   const sent = [];
   const injected = [];
   const messages = [];
   const menus = [];
-  const stored = {};
+  const stored = { ...(key && { geminiKey: key }), ...settings };
   let popupOpened = false;
   const event = (name) => ({ addListener(fn) { listeners[name] = fn; } });
   const api = {
     runtime: { onInstalled: event("installed"), onMessage: event("message"), onConnect: event("connect"), getURL(path) { return path; } },
     contextMenus: { onClicked: event("clicked"), async removeAll() { menus.length = 0; }, create(item) { menus.push(item); } },
     action: { async openPopup() { popupOpened = true; } },
-    storage: { local: { async set(value) { Object.assign(stored, value); }, async get() { return key ? { geminiKey: key } : {}; } } },
+    storage: { local: { async set(value) { Object.assign(stored, value); }, async get(names) { return Object.fromEntries(names.filter((name) => name in stored).map((name) => [name, stored[name]])); } } },
     tabs: { async sendMessage(tabId, message, options) { messages.push({ tabId, message, options }); } },
     scripting: {
       async executeScript(value) {
@@ -168,8 +168,155 @@ test("an overloaded model falls back to the second model once", async () => {
   assert.equal(limited.sent.length, 1);
 });
 
-test("save-key stores only the key, in local storage", async () => {
+test("save-key stores each provider's key in local storage and leaves the others alone", async () => {
   const app = runtime();
-  assert.equal((await app.handle({ type: "save-key", key: "saved-key" })).ok, true);
-  assert.deepEqual({ ...app.stored }, { geminiKey: "saved-key" });
+  assert.equal((await app.handle({ type: "save-key", provider: "anthropic", key: "claude-key" })).ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.stored)), { geminiKey: "test-key", keys: { gemini: "test-key", anthropic: "claude-key" } });
+  assert.equal(await app.handle({ type: "save-key", provider: "unknown", key: "x" }), undefined);
+});
+
+const claude = (extra = {}) => ({ provider: "anthropic", keys: { anthropic: "claude-key" }, ...extra });
+const claudeStream = sse(
+  { type: "message_start", message: { content: [] } },
+  { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "" } },
+  { type: "ping" },
+  { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "A clear " } },
+  { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "explanation." } },
+  { type: "message_delta", delta: { stop_reason: "end_turn" } },
+  { type: "message_stop" },
+);
+const responsesStream = sse(
+  { type: "response.created" },
+  { type: "response.reasoning_text.delta", delta: "thinking" },
+  { type: "response.output_text.delta", delta: "A clear " },
+  { type: "response.output_text.delta", delta: "explanation." },
+  { type: "response.completed", response: { error: null } },
+  "[DONE]",
+);
+const answer = [{ text: "A clear " }, { text: "explanation." }, { done: true }];
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test("Claude gets a Messages request with browser access, low effort and a refusal fallback", async () => {
+  const app = runtime({ settings: claude(), body: claudeStream });
+  assert.deepEqual(await app.explain({ selection: "a longer selected phrase", context: "nearby words", title: "Page" }), answer);
+  const [url, request] = app.sent[0];
+  assert.equal(url, "https://api.anthropic.com/v1/messages");
+  assert.equal(request.headers["x-api-key"], "claude-key");
+  assert.equal(request.headers["anthropic-version"], "2026-10-21");
+  assert.equal(request.headers["anthropic-dangerous-direct-browser-access"], "true");
+  assert.equal(request.headers["anthropic-beta"], "server-side-fallback-2026-07-01");
+  const body = JSON.parse(request.body);
+  assert.equal(body.model, "claude-opus-5-5");
+  assert.equal(body.fallbacks, "default");
+  assert.deepEqual(body.output_config, { effort: "low" });
+  assert.equal(body.stream, true);
+  assert.equal("temperature" in body, false);
+  assert.match(body.messages[0].content, /a longer selected phrase/);
+});
+
+test("a chosen model and effort are sent as picked, and a model without effort gets none", async () => {
+  const picked = runtime({ settings: claude({ models: { anthropic: "claude-sonnet-5-5" }, efforts: { anthropic: "max" } }), body: claudeStream });
+  await picked.explain({ selection: "word" });
+  const body = JSON.parse(picked.sent[0][1].body);
+  assert.equal(body.model, "claude-sonnet-5-5");
+  assert.equal(body.output_config.effort, "max");
+  const older = runtime({
+    settings: claude({ models: { anthropic: "claude-haiku-4-5" }, modelLists: { anthropic: [{ id: "claude-haiku-4-5", efforts: [] }] } }),
+    body: claudeStream,
+  });
+  await older.explain({ selection: "word" });
+  const sent = JSON.parse(older.sent[0][1].body);
+  assert.equal("output_config" in sent, false);
+  assert.equal("fallbacks" in sent, false);
+  assert.equal("anthropic-beta" in older.sent[0][1].headers, false);
+});
+
+test("Claude refusals and stream errors reach the reader", async () => {
+  const refused = runtime({ settings: claude(), body: sse({ type: "message_delta", delta: { stop_reason: "refusal" } }) });
+  assert.match((await refused.explain({ selection: "word" }))[0].error, /Claude declined/);
+  const overloaded = runtime({ settings: claude(), body: sse({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }) });
+  assert.equal((await overloaded.explain({ selection: "word" }))[0].error, "Overloaded");
+  const rejected = runtime({ settings: claude(), status: 401, body: '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}' });
+  assert.match((await rejected.explain({ selection: "word" }))[0].error, /Claude rejected this key/);
+  assert.match((await runtime({ settings: { provider: "anthropic" } }).explain({ selection: "word" }))[0].error, /Add your Claude API key/);
+});
+
+test("OpenAI, Grok and OpenRouter share the Responses request", async () => {
+  const hosts = { openai: "https://api.openai.com/v1/responses", xai: "https://api.x.ai/v1/responses", openrouter: "https://openrouter.ai/api/v1/responses" };
+  const models = { openai: "gpt-6-luna", xai: "grok-4.3", openrouter: "openrouter/auto" };
+  for (const [provider, url] of Object.entries(hosts)) {
+    const app = runtime({ settings: { provider, keys: { [provider]: "secret" } }, body: responsesStream });
+    assert.deepEqual(await app.explain({ selection: "a longer selected phrase", context: "nearby words" }), answer);
+    assert.equal(app.sent[0][0], url);
+    assert.equal(app.sent[0][1].headers.Authorization, "Bearer secret");
+    const body = JSON.parse(app.sent[0][1].body);
+    assert.equal(body.model, models[provider]);
+    assert.deepEqual(body.reasoning, { effort: "low" });
+    assert.equal(body.store, provider === "openrouter" ? undefined : false);
+    assert.match(body.input, /nearby words/);
+  }
+});
+
+test("the automatic effort is dropped for a model without one, and retried without it on a 400", async () => {
+  const router = runtime({
+    settings: { provider: "openrouter", keys: { openrouter: "k" }, modelLists: { openrouter: [{ id: "openrouter/auto", efforts: [] }] } },
+    body: responsesStream,
+  });
+  await router.explain({ selection: "word" });
+  assert.equal("reasoning" in JSON.parse(router.sent[0][1].body), false);
+  const retried = runtime({ settings: { provider: "openai", keys: { openai: "k" } }, status: [400], body: responsesStream });
+  assert.deepEqual((await retried.explain({ selection: "word" })).at(-1), { done: true });
+  assert.deepEqual(retried.sent.map(([, request]) => JSON.parse(request.body).reasoning), [{ effort: "low" }, undefined]);
+  const picked = runtime({
+    settings: { provider: "openai", keys: { openai: "k" }, efforts: { openai: "none" } },
+    status: 400,
+    body: '{"error":{"message":"Unsupported value: none"}}',
+  });
+  assert.equal((await picked.explain({ selection: "word" }))[0].error, "Unsupported value: none");
+  assert.equal(picked.sent.length, 1);
+});
+
+test("list-models stores the provider's text models with their effort levels", async () => {
+  const level = (supported) => ({ supported });
+  const app = runtime({
+    settings: claude(),
+    body: JSON.stringify({ data: [
+      { id: "claude-opus-5-5", display_name: "Claude Opus 5.5", capabilities: { effort: { supported: true, low: level(true), medium: level(true), high: level(true), xhigh: level(true), max: level(true) } } },
+      { id: "claude-haiku-4-5", display_name: "Claude Haiku 4.5", capabilities: { effort: { supported: false, low: level(false), medium: level(false), high: level(false), xhigh: null, max: level(false) } } },
+    ] }),
+  });
+  const expected = [
+    { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+    { id: "claude-haiku-4-5", name: "Claude Haiku 4.5", efforts: [] },
+  ];
+  assert.deepEqual(plain(await app.handle({ type: "list-models", provider: "anthropic" })), { models: expected });
+  assert.equal(app.sent[0][0], "https://api.anthropic.com/v1/models?limit=1000");
+  assert.equal(app.sent[0][1].headers["x-api-key"], "claude-key");
+  assert.deepEqual(plain(app.stored.modelLists), { anthropic: expected });
+
+  const openai = runtime({ settings: { provider: "openai", keys: { openai: "k" } }, body: JSON.stringify({ data: [
+    { id: "gpt-6-luna", created: 1 }, { id: "gpt-6.2-astra", created: 3 }, { id: "text-embedding-4", created: 2 }, { id: "gpt-realtime-2", created: 4 },
+  ] }) });
+  assert.deepEqual(plain((await openai.handle({ type: "list-models", provider: "openai" })).models), [{ id: "gpt-6.2-astra" }, { id: "gpt-6-luna" }]);
+
+  const gemini = runtime({ body: JSON.stringify({ models: [
+    { name: "models/gemini-3.8-flash", displayName: "Gemini 3.8 Flash", supportedGenerationMethods: ["generateContent"], thinking: true },
+    { name: "models/gemini-embedding-2", displayName: "Embedding", supportedGenerationMethods: ["embedContent"] },
+    { name: "models/gemini-3.1-flash-lite-image", displayName: "Image", supportedGenerationMethods: ["generateContent"] },
+  ] }) });
+  assert.deepEqual(plain((await gemini.handle({ type: "list-models", provider: "gemini" })).models), [{ id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" }]);
+
+  const router = runtime({ settings: { provider: "openrouter", keys: { openrouter: "k" } }, body: JSON.stringify({ data: [
+    { id: "openrouter/auto", name: "Auto Router" },
+    { id: "x-ai/grok-4.7", name: "Grok 4.7", reasoning: { supported_efforts: ["xhigh", "high", "medium", "low"], mandatory: true } },
+    { id: "openai/gpt-6-luna", name: "GPT-6 Luna", reasoning: { supported_efforts: null } },
+  ] }) });
+  assert.deepEqual(plain((await router.handle({ type: "list-models", provider: "openrouter" })).models), [
+    { id: "openrouter/auto", name: "Auto Router", efforts: [] },
+    { id: "x-ai/grok-4.7", name: "Grok 4.7", efforts: ["xhigh", "high", "medium", "low"] },
+    { id: "openai/gpt-6-luna", name: "GPT-6 Luna" },
+  ]);
+
+  const rejected = runtime({ settings: claude(), status: 401, body: "{}" });
+  assert.match((await rejected.handle({ type: "list-models", provider: "anthropic" })).error, /Claude rejected this key/);
 });

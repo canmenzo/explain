@@ -7,12 +7,39 @@ const MODEL_LIMIT: usize = 100;
 const TERM_CHARS: usize = 40;
 const TERM_WORDS: usize = 3;
 const TERM_RADIUS: usize = 200;
-const MODELS: [&str; 4] = [
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-];
+const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Provider {
+    Gemini,
+    Anthropic,
+    OpenAi,
+    Xai,
+    OpenRouter,
+}
+
+impl Provider {
+    fn parse(id: &str) -> Option<Self> {
+        Some(match id {
+            "gemini" => Self::Gemini,
+            "anthropic" => Self::Anthropic,
+            "openai" => Self::OpenAi,
+            "xai" => Self::Xai,
+            "openrouter" => Self::OpenRouter,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Gemini => "Google Gemini",
+            Self::Anthropic => "Claude",
+            Self::OpenAi => "OpenAI",
+            Self::Xai => "Grok",
+            Self::OpenRouter => "OpenRouter",
+        }
+    }
+}
 
 #[no_mangle]
 pub extern "C" fn allocate(length: usize) -> *mut u8 {
@@ -40,6 +67,14 @@ fn clipped(text: &str, limit: usize) -> &str {
 
 fn valid_selection(text: &str) -> bool {
     !text.trim().is_empty() && text.chars().count() <= SELECTION_LIMIT
+}
+
+fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= MODEL_LIMIT
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/-@".contains(c))
 }
 
 // A word or short phrase gets a quick definition instead of a full read of the passage.
@@ -98,21 +133,26 @@ pub extern "C" fn transition(state: u32, event: u32) -> u32 {
     }
 }
 
+// An empty effort leaves the provider's own default in place.
 fn request_value(
+    provider: Provider,
     model: &str,
+    effort: &str,
     title: &str,
     context: &str,
     selection: &str,
 ) -> Result<Value, &'static str> {
-    if model.len() > MODEL_LIMIT || !MODELS.contains(&model) {
-        return Err("Choose a supported Gemini model.");
+    if !valid_model(model) {
+        return Err("Choose a supported model.");
+    }
+    if !effort.is_empty() && !EFFORTS.contains(&effort) {
+        return Err("Choose a supported effort level.");
     }
     let selection = clipped(selection, SELECTION_LIMIT);
     if !valid_selection(selection) {
         return Err("Select some text first.");
     }
-    let term = is_term(selection);
-    let prompt = if term {
+    let prompt = if is_term(selection) {
         let term = selection.trim();
         format!(
             "You help a reader understand a word or short phrase on a web page. In plain language and one or two short sentences, say what it means. If it is slang, an idiom, an acronym, or jargon, say so. Use the nearby text only to pick the right sense; never guess at facts. Reply in plain text without Markdown.\n\nPage: {}\n\nNearby text:\n{}\n\nSelected text:\n{}",
@@ -128,23 +168,45 @@ fn request_value(
             selection
         )
     };
-    // gemini-3.8-flash does not accept "minimal".
-    let thinking = if term && model == "gemini-3.6-flash" { "minimal" } else { "low" };
-    Ok(json!({
-        "model": model,
-        "contents": [{ "parts": [{ "text": prompt }] }],
-        "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 2048,
-            "thinkingConfig": { "thinkingLevel": thinking }
+    // Every output cap below also has to hold the model's thinking.
+    let mut body = match provider {
+        Provider::Gemini => json!({
+            "model": model,
+            "contents": [{ "parts": [{ "text": prompt }] }],
+            "generationConfig": { "temperature": 0.4, "maxOutputTokens": 8192 }
+        }),
+        Provider::Anthropic => json!({
+            "model": model,
+            "max_tokens": 16000,
+            "stream": true,
+            "messages": [{ "role": "user", "content": prompt }]
+        }),
+        // OpenAI and xAI keep responses for later retrieval unless told not to.
+        Provider::OpenAi | Provider::Xai => {
+            json!({ "model": model, "input": prompt, "stream": true, "store": false })
         }
-    }))
+        Provider::OpenRouter => json!({ "model": model, "input": prompt, "stream": true }),
+    };
+    if !effort.is_empty() {
+        match provider {
+            Provider::Gemini => {
+                body["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": effort })
+            }
+            Provider::Anthropic => body["output_config"] = json!({ "effort": effort }),
+            _ => body["reasoning"] = json!({ "effort": effort }),
+        }
+    }
+    Ok(body)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn build_request(
+    provider_pointer: *const u8,
+    provider_length: usize,
     model_pointer: *const u8,
     model_length: usize,
+    effort_pointer: *const u8,
+    effort_length: usize,
     title_pointer: *const u8,
     title_length: usize,
     context_pointer: *const u8,
@@ -155,8 +217,14 @@ pub unsafe extern "C" fn build_request(
     output_capacity: usize,
 ) -> usize {
     let output = slice::from_raw_parts_mut(output_pointer, output_capacity);
-    let Some(model) = input(model_pointer, model_length) else {
-        return write(output, &json!({ "error": "Invalid Gemini model." }));
+    let Some(provider) = input(provider_pointer, provider_length).and_then(Provider::parse) else {
+        return write(output, &json!({ "error": "Choose a supported provider." }));
+    };
+    let (Some(model), Some(effort)) = (
+        input(model_pointer, model_length),
+        input(effort_pointer, effort_length),
+    ) else {
+        return write(output, &json!({ "error": "Choose a supported model." }));
     };
     let Some(title) = input(title_pointer, title_length) else {
         return write(output, &json!({ "error": "Invalid page title." }));
@@ -167,100 +235,138 @@ pub unsafe extern "C" fn build_request(
     let Some(selection) = input(selection_pointer, selection_length) else {
         return write(output, &json!({ "error": "Select some text first." }));
     };
-    match request_value(model, title, context, selection) {
+    match request_value(provider, model, effort, title, context, selection) {
         Ok(value) => write(output, &value),
         Err(error) => write(output, &json!({ "error": error })),
     }
 }
 
-// Thinking models can return thought parts; only the answer text is shown.
-fn answer_text(parsed: &Value) -> String {
-    parsed["candidates"][0]["content"]["parts"]
-        .as_array()
-        .map(|parts| {
-            parts
-                .iter()
-                .filter(|part| part["thought"] != true)
-                .filter_map(|part| part["text"].as_str())
-                .collect()
-        })
-        .unwrap_or_default()
+fn unreadable(provider: Provider) -> Value {
+    json!({ "error": format!("{} returned an unreadable response.", provider.name()) })
 }
 
-fn chunk_value(data: &str) -> Value {
+fn declined(provider: Provider) -> Value {
+    json!({ "error": format!("{} declined to explain this selection.", provider.name()) })
+}
+
+// Providers put the message at error.message, or make error itself the message.
+fn error_message(parsed: &Value) -> Option<&str> {
+    parsed["error"]["message"]
+        .as_str()
+        .or(parsed["error"].as_str())
+        .or(parsed["response"]["error"]["message"].as_str())
+}
+
+// One server-sent event. Thinking and bookkeeping events carry no answer text.
+fn chunk_value(provider: Provider, data: &str) -> Value {
     let Ok(parsed) = serde_json::from_str::<Value>(data) else {
-        return json!({ "error": "Google Gemini returned an unreadable response." });
+        return unreadable(provider);
     };
-    if let Some(message) = parsed["error"]["message"].as_str() {
+    if let Some(message) = error_message(&parsed) {
         return json!({ "error": message });
     }
-    if parsed["promptFeedback"]["blockReason"].is_string() {
-        return json!({ "error": "Google Gemini declined to explain this selection." });
-    }
-    json!({ "text": answer_text(&parsed) })
+    let kind = parsed["type"].as_str().unwrap_or("");
+    let text = match provider {
+        Provider::Gemini => {
+            if parsed["promptFeedback"]["blockReason"].is_string() {
+                return declined(provider);
+            }
+            let answer: String = parsed["candidates"][0]["content"]["parts"]
+                .as_array()
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter(|part| part["thought"] != true)
+                        .filter_map(|part| part["text"].as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            return json!({ "text": answer });
+        }
+        Provider::Anthropic => {
+            if parsed["delta"]["stop_reason"] == "refusal" {
+                return declined(provider);
+            }
+            if kind == "content_block_delta" && parsed["delta"]["type"] == "text_delta" {
+                parsed["delta"]["text"].as_str()
+            } else {
+                None
+            }
+        }
+        _ => match kind {
+            "response.output_text.delta" => parsed["delta"].as_str(),
+            "error" | "response.failed" => {
+                let message = parsed["message"].as_str().unwrap_or("");
+                return json!({ "error": if message.is_empty() {
+                    format!("{} could not finish the explanation.", provider.name())
+                } else {
+                    message.to_string()
+                } });
+            }
+            _ => None,
+        },
+    };
+    json!({ "text": text.unwrap_or("") })
 }
 
-fn response_value(status: u16, body: &str) -> Value {
-    let parsed: Value = match serde_json::from_str(body) {
-        Ok(value) => value,
-        Err(_) if (200..300).contains(&status) => {
-            return json!({ "error": "Google Gemini returned an unreadable response." });
-        }
-        Err(_) => Value::Null,
-    };
-    if !(200..300).contains(&status) {
-        let error = match status {
-            401 | 403 => "Google rejected this key. Check that it is a Gemini API key.",
-            429 => "Google rate or usage limit reached. Try again later.",
-            _ => parsed["error"]["message"].as_str().unwrap_or(""),
-        };
-        return json!({ "error": if error.is_empty() { format!("Google Gemini returned {status}.") } else { error.to_string() } });
-    }
-    let answer = answer_text(&parsed);
-    let answer = answer.trim();
-    if answer.is_empty() {
-        json!({ "error": "Google Gemini returned no explanation." })
+// The body of a failed request.
+fn failure_value(provider: Provider, status: u16, body: &str) -> Value {
+    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let name = provider.name();
+    let message = error_message(&parsed).unwrap_or("");
+    // Anthropic answers 401 to a valid key when the organization blocks browser requests.
+    let rejected = !message.contains("CORS")
+        && (status == 401 || (status == 403 && provider == Provider::Gemini));
+    let error = if rejected {
+        format!("{name} rejected this key. Check the key and try again.")
+    } else if status == 429 {
+        format!("{name} rate or usage limit reached. Try again later.")
+    } else if message.is_empty() {
+        format!("{name} returned {status}.")
     } else {
-        json!({ "answer": answer })
-    }
+        message.to_string()
+    };
+    json!({ "error": error })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn parse_response(
     status: u32,
+    provider_pointer: *const u8,
+    provider_length: usize,
     response_pointer: *const u8,
     response_length: usize,
     output_pointer: *mut u8,
     output_capacity: usize,
 ) -> usize {
     let output = slice::from_raw_parts_mut(output_pointer, output_capacity);
-    let Some(body) = input(response_pointer, response_length) else {
-        return write(
-            output,
-            &json!({ "error": "Google Gemini returned an unreadable response." }),
-        );
+    let Some(provider) = input(provider_pointer, provider_length).and_then(Provider::parse) else {
+        return write(output, &json!({ "error": "Choose a supported provider." }));
     };
+    let body = input(response_pointer, response_length).unwrap_or("");
     write(
         output,
-        &response_value(status.min(u16::MAX as u32) as u16, body),
+        &failure_value(provider, status.min(u16::MAX as u32) as u16, body),
     )
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn parse_chunk(
+    provider_pointer: *const u8,
+    provider_length: usize,
     data_pointer: *const u8,
     data_length: usize,
     output_pointer: *mut u8,
     output_capacity: usize,
 ) -> usize {
     let output = slice::from_raw_parts_mut(output_pointer, output_capacity);
-    let Some(data) = input(data_pointer, data_length) else {
-        return write(
-            output,
-            &json!({ "error": "Google Gemini returned an unreadable response." }),
-        );
+    let Some(provider) = input(provider_pointer, provider_length).and_then(Provider::parse) else {
+        return write(output, &json!({ "error": "Choose a supported provider." }));
     };
-    write(output, &chunk_value(data))
+    let Some(data) = input(data_pointer, data_length) else {
+        return write(output, &unreadable(provider));
+    };
+    write(output, &chunk_value(provider, data))
 }
 
 #[cfg(test)]
@@ -289,7 +395,9 @@ mod tests {
     #[test]
     fn constructs_request_and_clips_unicode_without_breaking_text() {
         let payload = request_value(
+            Provider::Gemini,
             "gemini-3.8-flash",
+            "low",
             "page",
             &"猫".repeat(5002),
             "the selected \"quoted\" text here",
@@ -298,10 +406,13 @@ mod tests {
         let prompt = payload["contents"][0]["parts"][0]["text"].as_str().unwrap();
         assert_eq!(prompt.matches('猫').count(), 5000);
         assert!(prompt.contains("the selected \"quoted\" text here"));
-        assert_eq!(payload["generationConfig"]["maxOutputTokens"], 2048);
+        assert_eq!(payload["generationConfig"]["maxOutputTokens"], 8192);
         assert_eq!(payload["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
-        assert!(request_value("bad-model", "", "", "word").is_err());
-        assert!(request_value("gemini-3.8-flash", "", "", " ").is_err());
+        let build = |model, effort, selection| request_value(Provider::Gemini, model, effort, "", "", selection);
+        assert!(build("bad model", "", "word").is_err());
+        assert!(build("", "", "word").is_err());
+        assert!(build("gemini-3.8-flash", "extreme", "word").is_err());
+        assert!(build("gemini-3.8-flash", "", " ").is_err());
     }
 
     #[test]
@@ -313,54 +424,74 @@ mod tests {
         let context = format!("{}THICC{}", "猫".repeat(500), "x".repeat(500));
         assert_eq!(around(&context, "THICC").chars().count(), TERM_RADIUS * 2 + 5);
         assert_eq!(around("short THICC text", "THICC"), "short THICC text");
-        let payload = request_value("gemini-3.6-flash", "", &context, "THICC").unwrap();
+        let payload = request_value(Provider::Gemini, "gemini-3.6-flash", "minimal", "", &context, "THICC").unwrap();
         let prompt = payload["contents"][0]["parts"][0]["text"].as_str().unwrap();
         assert_eq!(prompt.matches('猫').count(), TERM_RADIUS);
         assert!(prompt.contains("word or short phrase"));
         assert_eq!(payload["generationConfig"]["thinkingConfig"]["thinkingLevel"], "minimal");
-        let payload = request_value("gemini-3.8-flash", "", &context, "THICC").unwrap();
-        assert_eq!(payload["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
     }
 
     #[test]
-    fn parses_answers_and_provider_errors() {
-        assert_eq!(
-            response_value(
-                200,
-                r#"{"candidates":[{"content":{"parts":[{"text":"  Clear "},{"text":"answer.  "}]}}]}"#
-            )["answer"],
-            "Clear answer."
-        );
-        assert!(response_value(200, "{}")["error"]
-            .as_str()
-            .unwrap()
-            .contains("no explanation"));
-        assert!(response_value(200, "not json")["error"]
-            .as_str()
-            .unwrap()
-            .contains("unreadable"));
-        assert!(response_value(403, "{}")["error"]
-            .as_str()
-            .unwrap()
-            .contains("rejected"));
-        assert!(response_value(429, "{}")["error"]
-            .as_str()
-            .unwrap()
-            .contains("limit"));
-        assert_eq!(
-            response_value(500, r#"{"error":{"message":"Service unavailable"}}"#)["error"],
-            "Service unavailable"
-        );
+    fn each_provider_gets_its_own_request_shape() {
+        let build = |provider, model, effort| {
+            request_value(provider, model, effort, "page", "nearby", "a selected passage of text").unwrap()
+        };
+        let gemini = build(Provider::Gemini, "gemini-4-neon", "");
+        assert!(gemini["generationConfig"]["thinkingConfig"].is_null());
+        let claude = build(Provider::Anthropic, "claude-opus-5-5", "xhigh");
+        assert_eq!(claude["output_config"]["effort"], "xhigh");
+        assert_eq!(claude["stream"], true);
+        assert_eq!(claude["max_tokens"], 16000);
+        assert!(claude["messages"][0]["content"].as_str().unwrap().contains("a selected passage of text"));
+        assert!(claude["temperature"].is_null());
+        assert!(build(Provider::Anthropic, "claude-haiku-4-5", "")["output_config"].is_null());
+        let openai = build(Provider::OpenAi, "gpt-6-luna", "low");
+        assert_eq!(openai["reasoning"]["effort"], "low");
+        assert_eq!(openai["store"], false);
+        assert!(openai["input"].as_str().unwrap().contains("nearby"));
+        assert_eq!(build(Provider::Xai, "grok-4.3", "none")["reasoning"]["effort"], "none");
+        let router = build(Provider::OpenRouter, "anthropic/claude-opus-5.5:free", "");
+        assert!(router["reasoning"].is_null());
+        assert!(router["store"].is_null());
+        assert!(Provider::parse("other").is_none());
+    }
+
+    #[test]
+    fn explains_failed_requests() {
+        let error = |provider, status, body| failure_value(provider, status, body)["error"].as_str().unwrap().to_string();
+        assert!(error(Provider::Gemini, 403, "{}").contains("Google Gemini rejected"));
+        assert!(error(Provider::Anthropic, 401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#).contains("Claude rejected"));
+        assert!(error(Provider::Anthropic, 401, r#"{"error":{"message":"CORS requests are not allowed for this Organization"}}"#).starts_with("CORS"));
+        assert_eq!(error(Provider::OpenRouter, 403, r#"{"error":{"code":403,"message":"Input flagged"}}"#), "Input flagged");
+        assert!(error(Provider::OpenAi, 429, "{}").contains("OpenAI rate or usage limit"));
+        assert_eq!(error(Provider::Gemini, 500, r#"{"error":{"message":"Service unavailable"}}"#), "Service unavailable");
+        assert_eq!(error(Provider::Xai, 400, r#"{"code":"bad","error":"Unknown model"}"#), "Unknown model");
+        assert_eq!(error(Provider::Xai, 502, "not json"), "Grok returned 502.");
     }
 
     #[test]
     fn parses_stream_chunks_without_thoughts() {
+        let chunk = chunk_value;
         assert_eq!(
-            chunk_value(r#"{"candidates":[{"content":{"parts":[{"text":"plan","thought":true},{"text":" A word"}]}}]}"#)["text"],
+            chunk(Provider::Gemini, r#"{"candidates":[{"content":{"parts":[{"text":"plan","thought":true},{"text":" A word"}]}}]}"#)["text"],
             " A word"
         );
-        assert_eq!(chunk_value(r#"{"candidates":[{"finishReason":"STOP"}]}"#)["text"], "");
-        assert!(chunk_value(r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#)["error"].is_string());
-        assert!(chunk_value("not json")["error"].is_string());
+        assert_eq!(chunk(Provider::Gemini, r#"{"candidates":[{"finishReason":"STOP"}]}"#)["text"], "");
+        assert!(chunk(Provider::Gemini, r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#)["error"].is_string());
+        assert!(chunk(Provider::Gemini, "not json")["error"].is_string());
+
+        assert_eq!(chunk(Provider::Anthropic, r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello"}}"#)["text"], "Hello");
+        assert_eq!(chunk(Provider::Anthropic, r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}"#)["text"], "");
+        assert_eq!(chunk(Provider::Anthropic, r#"{"type":"ping"}"#)["text"], "");
+        assert_eq!(chunk(Provider::Anthropic, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#)["error"], "Overloaded");
+        assert!(chunk(Provider::Anthropic, r#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#)["error"].as_str().unwrap().contains("Claude declined"));
+        assert_eq!(chunk(Provider::Anthropic, r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#)["text"], "");
+
+        assert_eq!(chunk(Provider::OpenAi, r#"{"type":"response.output_text.delta","delta":"Hi"}"#)["text"], "Hi");
+        assert_eq!(chunk(Provider::Xai, r#"{"type":"response.reasoning_text.delta","delta":"thinking"}"#)["text"], "");
+        assert_eq!(chunk(Provider::OpenAi, r#"{"type":"error","message":"Rate limited"}"#)["error"], "Rate limited");
+        assert_eq!(chunk(Provider::OpenRouter, r#"{"type":"response.failed","response":{"error":{"code":"server_error","message":"Provider down"}}}"#)["error"], "Provider down");
+        assert!(chunk(Provider::OpenAi, r#"{"type":"response.failed","response":{}}"#)["error"].as_str().unwrap().contains("OpenAI could not finish"));
+        assert_eq!(chunk(Provider::OpenRouter, r#"{"type":"response.completed","response":{"error":null}}"#)["text"], "");
     }
 }

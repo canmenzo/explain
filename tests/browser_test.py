@@ -256,7 +256,9 @@ async def popup_fixture(browser_type):
         await page.route("http://popup.test/*", serve)
         requests = []
         page.on("request", lambda request: requests.append(request.url))
-        await page.add_init_script("""window.pending=[];window.chrome={storage:{local:{get:async()=>({})}},
+        await page.add_init_script("""window.pending=[];window.stored={};window.allowed=true;window.chrome={
+          storage:{local:{get:async()=>window.stored,set:async value=>void Object.assign(window.stored,value)}},
+          permissions:{contains:async()=>window.allowed,request:async()=>window.allowed},
           runtime:{getManifest:()=>({version:"1.1.0"}),
             sendMessage:message=>new Promise((resolve,reject)=>window.pending.push({message,resolve,reject}))}};""")
         await page.goto("http://popup.test/popup.html")
@@ -268,7 +270,9 @@ async def popup_fixture(browser_type):
         await expect(page.locator(".version")).to_have_text("v1.1.0")
         await expect(page.locator("#update, #update-check, #check-update")).to_have_count(0)
         await expect(page.get_by_role("link", name="Get a free key")).to_have_attribute("href", "https://aistudio.google.com/apikey")
-        assert await page.locator("select, #model, .how, ol").count() == 0
+        assert await page.locator(".how, ol").count() == 0
+        await expect(page.locator("#provider")).to_have_value("gemini")
+        assert await page.locator("#provider option").all_text_contents() == ["Google Gemini", "Claude", "OpenAI", "Grok", "OpenRouter"]
         # Chrome caps popups at 600px; leave room for the validation message.
         height = await page.locator("main").evaluate("element => element.getBoundingClientRect().height")
         assert height <= 576, height
@@ -292,14 +296,61 @@ async def popup_fixture(browser_type):
         await expect(save).to_be_disabled()
         await expect(form).to_have_attribute("aria-busy", "true")
         await expect(save).to_contain_text("Saving")
-        assert await page.evaluate("window.pending.at(-1).message") == {"type": "save-key", "key": "fixture-test-key"}
+        assert await page.evaluate("window.pending.at(-1).message") == {"type": "save-key", "provider": "gemini", "key": "fixture-test-key"}
         await page.evaluate("window.pending.at(-1).resolve({ok:true})")
         await expect(ready).to_be_visible()
         await expect(form).to_be_hidden()
         await expect(page.locator("#status")).to_have_text("Key saved.")
         await expect(page.locator("#api-key")).to_have_value("")
         await expect(page.locator("#api-key")).to_have_attribute("type", "password")
+        # A saved key loads that provider's models; the automatic model only offers levels both of its models accept.
+        await expect(page.locator("#refresh")).to_be_disabled()
+        assert await page.evaluate("window.pending.at(-1).message") == {"type": "list-models", "provider": "gemini"}
+        await page.evaluate("""window.pending.at(-1).resolve({models:[
+          {id:'gemini-4-neon', name:'Gemini 4 Neon'}, {id:'gemini-3.8-flash', name:'Gemini 3.8 Flash'}, {id:'gemma-plain', efforts:[]}]})""")
+        await expect(page.locator("#refresh")).to_be_enabled()
+        assert await page.locator("#model option").all_text_contents() == [
+            "Automatic (recommended)", "Gemini 4 Neon (gemini-4-neon)", "Gemini 3.8 Flash (gemini-3.8-flash)", "gemma-plain"]
+        assert await page.locator("#effort option").all_text_contents() == ["Automatic", "Low", "Medium", "High"]
+        await page.locator("#model").select_option("gemini-4-neon")
+        assert await page.locator("#effort option").all_text_contents() == ["Automatic", "Minimal", "Low", "Medium", "High", "Extra high"]
+        await page.locator("#effort").select_option("xhigh")
+        assert await page.evaluate("window.stored") == {"models": {"gemini": "gemini-4-neon"}, "efforts": {"gemini": "xhigh"}}
+        # Moving to a model without that level clears it instead of sending something the model rejects.
+        await page.locator("#model").select_option("gemma-plain")
+        await expect(page.locator("#effort")).to_be_disabled()
+        assert await page.evaluate("window.stored.efforts") == {"gemini": ""}
+        height = await page.locator("main").evaluate("element => element.getBoundingClientRect().height")
+        assert height <= 576, height
         await evidence(page, f"{browser_type.name}-popup-saved.png", full_page=True)
+
+        # Each provider keeps its own key, and one whose site access was refused offers to ask again.
+        await page.locator("#provider").select_option("anthropic")
+        await expect(form).to_be_visible()
+        await expect(ready).to_be_hidden()
+        await expect(page.locator("#key-label")).to_have_text("Claude API key")
+        await expect(page.get_by_role("link", name="Get a key")).to_have_attribute("href", "https://platform.claude.com/settings/keys")
+        assert await page.evaluate("window.stored.provider") == "anthropic"
+        await page.evaluate("window.allowed = false")
+        await page.locator("#api-key").fill("claude-test-key")
+        await save.click()
+        assert await page.evaluate("window.pending.at(-1).message") == {"type": "save-key", "provider": "anthropic", "key": "claude-test-key"}
+        await page.evaluate("window.pending.at(-1).resolve({ok:true})")
+        grant = page.get_by_role("button", name="Allow access to api.anthropic.com")
+        await expect(grant).to_be_visible()
+        assert await page.evaluate("window.pending.at(-1).message.type") == "save-key"
+        await page.evaluate("window.allowed = true")
+        await grant.click()
+        await expect(grant).to_be_hidden()
+        assert await page.evaluate("window.pending.at(-1).message") == {"type": "list-models", "provider": "anthropic"}
+        await page.evaluate("window.pending.at(-1).resolve({error:'Claude rejected this key. Check the key and try again.'})")
+        await expect(page.locator("#status")).to_contain_text("Claude rejected this key")
+        assert await page.locator("#effort option").all_text_contents() == ["Automatic", "Low", "Medium", "High", "Extra high", "Max"]
+        await evidence(page, f"{browser_type.name}-popup-claude.png", full_page=True)
+        await page.locator("#provider").select_option("gemini")
+        await expect(ready).to_be_visible()
+        await expect(page.locator("#model")).to_have_value("gemma-plain")
+        await expect(page.locator("#status")).to_be_empty()
 
         # A saved key can be replaced; failures keep the form open with the reason.
         await page.get_by_role("button", name="Replace key").click()
@@ -338,8 +389,10 @@ async def chromium_extension_smoke(playwright):
     with tempfile.TemporaryDirectory(prefix="explain-chrome-") as profile:
         context = await playwright.chromium.launch_persistent_context(
             profile, channel="chromium", headless=True,
+            # No name resolves, so the model list the popup asks for never leaves the machine.
             args=[f"--disable-extensions-except={ROOT / 'dist' / 'chrome'}",
-                  f"--load-extension={ROOT / 'dist' / 'chrome'}"],
+                  f"--load-extension={ROOT / 'dist' / 'chrome'}",
+                  "--host-resolver-rules=MAP * ~NOTFOUND"],
         )
         try:
             worker = context.service_workers[0] if context.service_workers else await context.wait_for_event("serviceworker")
@@ -350,7 +403,8 @@ async def chromium_extension_smoke(playwright):
             await popup.locator("#api-key").fill("saved-test-key")
             await popup.get_by_role("button", name="Save key").click()
             await expect(popup.locator("#ready")).to_be_visible()
-            assert (await popup.evaluate("chrome.storage.local.get('geminiKey')")) == {"geminiKey": "saved-test-key"}
+            assert (await popup.evaluate("chrome.storage.local.get('keys')")) == {"keys": {"gemini": "saved-test-key"}}
+            await expect(popup.locator("#status")).to_contain_text("Could not load the Google Gemini model list")
             await expect(popup.locator("#update, #update-check, #check-update")).to_have_count(0)
             stream = """selection => new Promise(resolve => {
               const port = chrome.runtime.connect({name: 'explain'});
